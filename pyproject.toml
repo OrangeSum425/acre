@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "acre-research"
+version = "0.1.0"
+description = "Independent quantitative research backend for ACRE"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24,<3", "pandas>=2,<3"]
+
+[tool.setuptools.packages.find]
+include = ["acre*"]
+namespaces = false

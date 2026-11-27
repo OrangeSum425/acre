@@ -1,0 +1,25 @@
+# Explicit public candidate list
+*
+!/.gitignore
+!/README.md
+!/pyproject.toml
+!/acre/
+!/acre/__main__.py
+!/acre/__init__.py
+!/acre/agent/
+!/acre/agent/__init__.py
+!/acre/analytics/
+!/acre/analytics/__init__.py
+!/acre/knowledge/
+!/acre/knowledge/__init__.py
+!/acre/market/
+!/acre/market/__init__.py
+!/acre/market/data.py
+!/acre/market/universes.py
+!/acre/analytics/evaluation.py
+!/acre/analytics/factors.py
+!/acre/agent/policy.py
+!/acre/agent/campaign.py
+!/acre/analytics/horizons.py
+!/acre/knowledge/memory.py
+!/acre/knowledge/findings.py
