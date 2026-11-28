@@ -23,3 +23,6 @@
 !/acre/analytics/horizons.py
 !/acre/knowledge/memory.py
 !/acre/knowledge/findings.py
+!/acre/agent/lifecycle.py
+!/acre/agent/path_study.py
+!/acre/agent/scope_benchmark.py

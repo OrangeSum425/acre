@@ -12,6 +12,8 @@ from acre.market.data import market, snapshot
 from acre.analytics.evaluation import evaluate_job
 from acre.market.universes import MARKETS
 from .policy import next_action
+from .lifecycle import current
+from .path_study import advance
 from acre.knowledge.memory import ledger
 
 
@@ -20,6 +22,15 @@ FACTORS = ["neg(ret(close,5))", "ret(close,20)", "neg(std(ret(close,1),10))",
 
 
 def campaign(root, region, model, limit, offline, memory=None, reuse=False):
+    root.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(root/"campaign.sqlite")) as scope_db, scope_db:
+        scope_db.execute("BEGIN IMMEDIATE")
+        opened = current(scope_db)
+        if opened:
+            return advance(scope_db, opened, root, limit)
+        managed = scope_db.execute("SELECT 1 FROM sqlite_master WHERE name='research_cards'").fetchone()
+        if managed and scope_db.execute("SELECT 1 FROM research_cards LIMIT 1").fetchone():
+            return dict(state="idle", message="Awaiting a new research card")
     if reuse and not memory:
         raise ValueError("Evidence reuse requires a private memory path")
     config, _ = snapshot(root / region, offline, region)
@@ -56,6 +67,8 @@ def campaign(root, region, model, limit, offline, memory=None, reuse=False):
         while True:
             with db:
                 db.execute("BEGIN IMMEDIATE")
+                if current(db):
+                    raise ValueError("A research card was activated. Restart under its scope.")
                 history = [json.loads(row[0]) for row in db.execute(
                     "SELECT body FROM steps WHERE run=? ORDER BY step",(key,))]
                 if history and history[-1]["state"] != "done":
