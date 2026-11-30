@@ -1,12 +1,30 @@
 """Persistent scope for a research campaign. Run with python -m acre.agent.lifecycle."""
 import argparse
 import json
+import math
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 OUTCOMES = ("supported", "contradicted", "inconclusive", "invalid_design")
 FROZEN = ("question", "estimand", "criteria", "validation", "limits")
+ROA_CHANGE = "operating_roa_change_3y_pp_v1"
+
+
+def operating_roa_change(inputs):
+    rates = []
+    for year in ("base", "year3"):
+        period = inputs[year]
+        profit, opening, ending = (period[k] for k in ("operating_income", "opening_assets", "closing_assets"))
+        if any(type(x) not in (int, float) or not math.isfinite(x) for x in (profit, opening, ending)):
+            raise ValueError("Finite numeric inputs required")
+        if min(opening, ending) <= 0:
+            raise ValueError("Assets must be positive")
+        rates.append(profit / (opening / 2 + ending / 2))
+    result = 100 * (rates[1] - rates[0])
+    if not math.isfinite(result):
+        raise ValueError("Nonfinite measurement")
+    return result
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS research_cards (
     id TEXT PRIMARY KEY, contract TEXT NOT NULL, state TEXT NOT NULL
@@ -35,6 +53,46 @@ def event(db, card, kind, text, source, tokens=0):
                (card, kind, text, source, tokens))
 
 
+class ResearchSession:
+    """Bind host-side evidence and report submissions to one isolated session."""
+
+    def __init__(self, path, card, question):
+        self.db = sqlite3.connect(path)
+        self.card = card
+        try:
+            self.db.executescript(SCHEMA)
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                existing = self.db.execute("SELECT contract FROM research_cards WHERE id=?", (card,)).fetchone()
+                if existing:
+                    if json.loads(existing[0])["question"] != question:
+                        raise ValueError("Session question differs from frozen card")
+                else:
+                    contract = dict(question=question, estimand=question,
+                                    criteria="Submit reproducible evidence and its limits",
+                                    validation="Independent review pending",
+                                    limits="Scope specified by the research question")
+                    self.db.execute("INSERT INTO research_cards VALUES(?,?,'active')",
+                                    (card, json.dumps(contract, ensure_ascii=False)))
+        except Exception:
+            self.db.close()
+            raise
+
+    def record(self, gap=None, report=None):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for kind, value in (("evidence_gap", gap), ("submitted_report", report)):
+                if value is None:
+                    continue
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError("Evidence and report text must be nonempty")
+                previous = self.db.execute(
+                    "SELECT 1 FROM research_events WHERE card=? AND kind=? AND text=?",
+                    (self.card, kind, value.strip())).fetchone()
+                if not previous:
+                    event(self.db, self.card, kind, value.strip(), "agent")
+
+
 def apply(db, args):
     opened = current(db)
     if args.command == "init":
@@ -42,6 +100,10 @@ def apply(db, args):
         contract = {k: spec[k] for k in FROZEN}
         if not all(isinstance(v,str) and v.strip() for v in contract.values()):
             raise ValueError("Incomplete research contract")
+        if "formula" in spec:
+            if spec["formula"] != ROA_CHANGE:
+                raise ValueError("Unknown frozen formula")
+            contract["formula"] = spec["formula"]
         body = json.dumps(contract,ensure_ascii=False)
         previous = db.execute("SELECT contract FROM research_cards WHERE id=?", (spec["id"],)).fetchone()
         if previous:
@@ -67,6 +129,14 @@ def apply(db, args):
         raise ValueError("This is not the current research card")
     card, _, state = opened
     kind = args.command
+    formula = json.loads(opened[1]).get("formula")
+    if kind == "measure":
+        if state != "active" or formula != ROA_CHANGE:
+            raise ValueError("Active card with frozen executable formula required")
+        inputs = json.loads(args.file.read_text(encoding="utf-8-sig"))
+        record = dict(formula=formula, inputs=inputs, value=operating_roa_change(inputs), unit="pp")
+        event(db, card, "measurement", json.dumps(record, allow_nan=False), args.source)
+        return record
     if kind == "branch" and db.execute("SELECT 1 FROM research_events WHERE card=? AND kind='branch' AND text=?",
                                         (card,args.text)).fetchone():
         return card
@@ -86,6 +156,9 @@ def apply(db, args):
             raise ValueError("Only paused research can resume")
         db.execute("UPDATE research_cards SET state='active' WHERE id=?", (card,))
     if kind == "close":
+        if formula and args.outcome in ("supported", "contradicted") and not db.execute(
+                "SELECT 1 FROM research_events WHERE card=? AND kind='measurement'", (card,)).fetchone():
+            raise ValueError("Frozen formula measurement required")
         if not args.review.is_file() or not args.review.stat().st_size:
             raise ValueError("External evidence review file required")
         review = json.loads(args.review.read_text(encoding="utf-8-sig"))
@@ -112,6 +185,10 @@ def main():
     sub = parser.add_subparsers(dest="command",required=True)
     sub.add_parser("init").add_argument("file",type=Path)
     sub.add_parser("show").add_argument("card",nargs="?")
+    measurement = sub.add_parser("measure")
+    measurement.add_argument("card")
+    measurement.add_argument("file", type=Path)
+    measurement.add_argument("--source", required=True)
     for name in ("branch","diagnostic","validation","defect","resume","close"):
         cmd = sub.add_parser(name)
         cmd.add_argument("card")
