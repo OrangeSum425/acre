@@ -13,7 +13,7 @@ import sys
 import threading
 from pathlib import Path
 
-SUITES = ("general", "event_return_timing", "calendar_realization_timing")
+SUITES = ("general", "event_return_timing", "calendar_realization_timing", "cross_sectional_panel_timing")
 _GUARD = threading.local()
 _HOOK_INSTALLED = False
 _ALLOWED_ROOTS = tuple(
@@ -358,6 +358,8 @@ def _verify_estimator(candidate_path, tests_path, suite, abs_tol, require_variat
                 counterfactuals = _run_event_return_timing(fn, abs_tol, blocked_dirs=blocked_dirs)
             elif suite == "calendar_realization_timing":
                 counterfactuals = _run_calendar_realization_timing(fn, abs_tol, blocked_dirs=blocked_dirs)
+            elif suite == "cross_sectional_panel_timing":
+                counterfactuals = _run_cross_sectional_panel_timing(fn, abs_tol, blocked_dirs=blocked_dirs)
             for check in counterfactuals:
                 if not check["passed"]:
                     failures.append(f"counterfactual[{check['name']}]: failed ({check['description']})")
@@ -380,6 +382,75 @@ def _verify_estimator(candidate_path, tests_path, suite, abs_tol, require_variat
         failures=failures,
     )
     return evidence, fn
+
+
+def _synthetic_cross_sectional_panel(neg_price_h1=False, gap_h1_ret=None,
+                                     terminal_signal_shock=0.0, sign=1.0):
+    """Minimal monthly equity panel testing CRSP sign handling, calendar gaps, and causal sorting."""
+    specs = [
+        ("H1", 10.0, 300.0, 2.0 * sign, 0.10),
+        ("H2", 10.0, 100.0, 1.0 * sign, 0.02),
+        ("L1", 10.0, 300.0, -1.0 * sign, 0.00),
+        ("L2", 10.0, 100.0, -2.0 * sign, 0.00),
+    ]
+    rows = []
+    for asset, prc, shrout, sig, ret_feb in specs:
+        p_jan = -prc if (neg_price_h1 and asset == "H1") else prc
+        rows.append(dict(
+            asset=asset, month_end="2020-01-31", prc=p_jan, shrout=shrout,
+            mktcap=p_jan * shrout, signal=sig, ret=0.01,
+        ))
+        if gap_h1_ret is not None and asset in ("H1", "L1"):
+            rows.append(dict(
+                asset=asset, month_end="2020-04-30", prc=prc, shrout=shrout,
+                mktcap=prc * shrout, signal=sig + terminal_signal_shock,
+                ret=gap_h1_ret if asset == "H1" else 0.0,
+            ))
+        else:
+            rows.append(dict(
+                asset=asset, month_end="2020-02-29", prc=prc, shrout=shrout,
+                mktcap=prc * shrout, signal=sig + terminal_signal_shock, ret=ret_feb,
+            ))
+    return rows
+
+
+def _run_cross_sectional_panel_timing(fn, abs_tol, blocked_dirs=()):
+    base = call_pure(fn, _synthetic_cross_sectional_panel(), blocked_dirs=blocked_dirs)
+    neg_prc = call_pure(fn, _synthetic_cross_sectional_panel(neg_price_h1=True), blocked_dirs=blocked_dirs)
+    gap_hi = call_pure(fn, _synthetic_cross_sectional_panel(gap_h1_ret=0.90), blocked_dirs=blocked_dirs)
+    gap_lo = call_pure(fn, _synthetic_cross_sectional_panel(gap_h1_ret=-0.50), blocked_dirs=blocked_dirs)
+    fut_shock = call_pure(fn, _synthetic_cross_sectional_panel(terminal_signal_shock=100.0), blocked_dirs=blocked_dirs)
+    flipped = call_pure(fn, _synthetic_cross_sectional_panel(sign=-1.0), blocked_dirs=blocked_dirs)
+    return [
+        dict(
+            name="negative_price_sign_invariance",
+            description="Negative bid-ask midpoint prc/mktcap must use |prc|*shrout rather than dropping or negative weighting",
+            expected_delta=0.0,
+            observed_delta=neg_prc - base,
+            passed=math.isclose(neg_prc, base, rel_tol=0.0, abs_tol=abs_tol),
+        ),
+        dict(
+            name="calendar_gap_exclusion",
+            description="A missing month followed by a return 3 months later must not be shifted into t+1",
+            expected_delta=0.0,
+            observed_delta=gap_hi - gap_lo,
+            passed=math.isclose(gap_hi, gap_lo, rel_tol=0.0, abs_tol=abs_tol),
+        ),
+        dict(
+            name="future_signal_isolation",
+            description="Shocking terminal-month signals must not leak backward into prior-month breakpoints or returns",
+            expected_delta=0.0,
+            observed_delta=fut_shock - base,
+            passed=math.isclose(fut_shock, base, rel_tol=0.0, abs_tol=abs_tol),
+        ),
+        dict(
+            name="sign_flip_antisymmetry",
+            description="Negating cross-sectional signals must negate the value-weighted long-short spread",
+            expected=-base,
+            observed=flipped,
+            passed=math.isclose(flipped, -base, rel_tol=0.0, abs_tol=abs_tol),
+        ),
+    ]
 
 
 def verify_candidate(candidate_path, tests_path, suite="general", evidence_path=None,

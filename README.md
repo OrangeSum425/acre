@@ -102,6 +102,7 @@ status. A successful review exits with code 0 and includes the verified value.
 | **Non-degenerate predictions** | Registered test cases must match analytical predictions and vary across discriminative inputs | Constant-return stubs |
 | **`event_return_timing` suite** | Contemporaneous-month shock invariance (mid-month and month-end boundaries), strictly-subsequent-month sensitivity, sign-flip antisymmetry | Announcement-month look-ahead bias |
 | **`calendar_realization_timing` suite** | Positive January realization control (December formation) + February placebo separation | Formation-month vs. realization-month mislabeling |
+| **`cross_sectional_panel_timing` suite** | Negative bid-ask midpoint `prc`/`mktcap` sign invariance, missing-month calendar-gap exclusion, terminal-month signal isolation, and sign-flip antisymmetry | Signed `mktcap` corruption, naive `.shift(-1)` across gaps, and full-sample look-ahead breakpoints |
 | **Hash-bound verdict grounding** | `ground_verdict()` binds `evidence.json` to `candidate.py` via SHA-256 and downgrades unverified or post-edit acceptances to `inconclusive` | Post-verification tampering or ungrounded claims |
 
 ---

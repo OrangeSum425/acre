@@ -7,6 +7,7 @@ from pathlib import Path
 
 from acre.agent.verification import (
     _synthetic_calendar_panel,
+    _synthetic_cross_sectional_panel,
     _synthetic_event_panel,
     check_mutation_discrimination,
     ground_verdict,
@@ -266,6 +267,92 @@ class VerificationTests(unittest.TestCase):
             )
             self.assertEqual(fail.returncode, 1)
             self.assertFalse(json.loads((root / "fail.json").read_text())["verified"])
+
+    def test_cross_sectional_panel_timing_catches_sign_gap_and_lookahead_bugs(self):
+        good_code = '''
+def _ym(d):
+    return int(d[:4]) * 12 + int(d[5:7])
+
+def estimate(rows):
+    by_asset = {}
+    for r in rows:
+        by_asset.setdefault(r["asset"], []).append(r)
+    by_hold = {}
+    for series in by_asset.values():
+        series.sort(key=lambda x: x["month_end"])
+        for cur, nxt in zip(series, series[1:]):
+            if _ym(nxt["month_end"]) - _ym(cur["month_end"]) != 1:
+                continue
+            me = abs(cur["prc"]) * cur["shrout"]
+            if me > 0:
+                by_hold.setdefault(nxt["month_end"], []).append((cur["signal"], me, nxt["ret"]))
+    spreads = []
+    for obs in by_hold.values():
+        obs.sort(key=lambda x: x[0])
+        mid = len(obs) // 2
+        low, high = obs[:mid], obs[mid:]
+        vw_hi = sum(w * r for _, w, r in high) / sum(w for _, w, _ in high)
+        vw_lo = sum(w * r for _, w, r in low) / sum(w for _, w, _ in low)
+        spreads.append(vw_hi - vw_lo)
+    return sum(spreads) / len(spreads)
+'''
+        neg_mktcap_bug = good_code.replace('me = abs(cur["prc"]) * cur["shrout"]', 'me = cur["mktcap"]')
+        naive_shift_bug = good_code.replace(
+            'if _ym(nxt["month_end"]) - _ym(cur["month_end"]) != 1:\n                continue',
+            'pass',
+        )
+        full_sample_median_bug = '''
+def _ym(d):
+    return int(d[:4]) * 12 + int(d[5:7])
+
+def estimate(rows):
+    sigs = sorted(r["signal"] for r in rows)
+    global_med = sigs[len(sigs) // 2]
+    by_asset = {}
+    for r in rows:
+        by_asset.setdefault(r["asset"], []).append(r)
+    by_hold = {}
+    for series in by_asset.values():
+        series.sort(key=lambda x: x["month_end"])
+        for cur, nxt in zip(series, series[1:]):
+            if _ym(nxt["month_end"]) - _ym(cur["month_end"]) != 1:
+                continue
+            me = abs(cur["prc"]) * cur["shrout"]
+            by_hold.setdefault(nxt["month_end"], []).append((cur["signal"], me, nxt["ret"]))
+    spreads = []
+    for obs in by_hold.values():
+        high = [x for x in obs if x[0] >= global_med]
+        low = [x for x in obs if x[0] < global_med]
+        vw_hi = sum(w * r for _, w, r in high) / sum(w for _, w, _ in high) if high else 0.0
+        vw_lo = sum(w * r for _, w, r in low) / sum(w for _, w, _ in low) if low else 0.0
+        spreads.append(vw_hi - vw_lo)
+    return sum(spreads) / len(spreads)
+'''
+        tests = [
+            {"rows": _synthetic_cross_sectional_panel(), "expected": 0.08},
+            {"rows": _synthetic_cross_sectional_panel(sign=-1.0), "expected": -0.08},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_path = root / "tests.json"
+            tests_path.write_text(json.dumps(tests), encoding="utf8")
+
+            good = root / "good.py"
+            good.write_text(good_code, encoding="utf8")
+            ev_good = verify_candidate(good, tests_path, suite="cross_sectional_panel_timing")
+            self.assertTrue(ev_good["verified"], ev_good["failures"])
+
+            for name, code, expected_fail in (
+                ("neg_mc", neg_mktcap_bug, "negative_price_sign_invariance"),
+                ("gap", naive_shift_bug, "calendar_gap_exclusion"),
+                ("lookahead", full_sample_median_bug, "future_signal_isolation"),
+            ):
+                p = root / f"{name}.py"
+                p.write_text(code, encoding="utf8")
+                ev = verify_candidate(p, tests_path, suite="cross_sectional_panel_timing")
+                self.assertFalse(ev["verified"])
+                failed = {c["name"] for c in ev["counterfactuals"] if not c["passed"]}
+                self.assertIn(expected_fail, failed)
 
     def test_delivery_replays_the_real_panel_and_preserves_unverified_submissions(self):
         with tempfile.TemporaryDirectory() as tmp:
